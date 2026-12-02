@@ -1,10 +1,7 @@
 package com.example.data
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
+import androidx.room.Entity
+import androidx.room.PrimaryKey
 import java.util.Locale
 
 sealed interface UiState<out T> {
@@ -34,18 +31,15 @@ enum class TimerSourceMode(val label: String) {
     }
 }
 
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "solves")
 data class SolveRecord(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val timeMillis: Long = 0L,
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val timeMillis: Long,
     val penalty: String = SolvePenalty.NONE.name,
     val mode: String = TimerSourceMode.VIRTUAL_3D.name,
     val scramble: String = "",
     val moveCount: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtMillis: Long = System.currentTimeMillis()
 ) {
     fun penaltyEnum(): SolvePenalty = SolvePenalty.fromString(penalty)
     fun modeEnum(): TimerSourceMode = TimerSourceMode.fromString(mode)
@@ -63,16 +57,12 @@ data class SolveRecord(
     }
 }
 
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "lesson_progress")
 data class LessonProgress(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val lessonId: String = "",
-    val methodId: String = "LBL",
-    val completed: Boolean = false,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @PrimaryKey val lessonId: String,
+    val methodId: String,
+    val completed: Boolean,
+    val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
 fun formatDurationMillis(millis: Long): String {
@@ -90,10 +80,6 @@ fun formatDurationMillis(millis: Long): String {
     }
 }
 
-/**
- * Computes WCA trimmed average of N solves (drops best 1 and worst 1).
- * Returns null if fewer than N solves or >= 2 DNFs in the window.
- */
 fun computeWcaAverage(solves: List<SolveRecord>, count: Int): Long? {
     if (solves.size < count) return null
     val window = solves.take(count).map { it.effectiveMillis() }

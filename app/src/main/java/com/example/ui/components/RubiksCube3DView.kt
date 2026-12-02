@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -47,15 +48,19 @@ data class ActiveSliceTurn(
     val angleRad: Float
 )
 
-private data class RenderQuad(
-    val p0: Vec2,
-    val p1: Vec2,
-    val p2: Vec2,
-    val p3: Vec2,
-    val depth: Float,
-    val fillColor: Color,
-    val strokeColor: Color?,
-    val strokeWidth: Float
+private class RenderQuad(
+    var x0: Float = 0f,
+    var y0: Float = 0f,
+    var x1: Float = 0f,
+    var y1: Float = 0f,
+    var x2: Float = 0f,
+    var y2: Float = 0f,
+    var x3: Float = 0f,
+    var y3: Float = 0f,
+    var depth: Float = 0f,
+    var fillColor: Color = Color.Black,
+    var strokeColor: Color = Color.Black,
+    var strokeWidth: Float = 1f
 )
 
 private data class HitSticker(
@@ -77,7 +82,11 @@ private fun CubeColor.toComposeColor(): Color = when (this) {
     CubeColor.ORANGE -> StickerOrange
 }
 
-private val ALL_CUBE_NORMALS = listOf(
+private val UNIT_X = Vec3(1f, 0f, 0f)
+private val UNIT_Y = Vec3(0f, 1f, 0f)
+private val UNIT_Z = Vec3(0f, 0f, 1f)
+
+private val ALL_CUBE_NORMALS = arrayOf(
     IntVec3(0, 1, 0),
     IntVec3(0, -1, 0),
     IntVec3(0, 0, 1),
@@ -86,26 +95,15 @@ private val ALL_CUBE_NORMALS = listOf(
     IntVec3(-1, 0, 0)
 )
 
-private fun faceBasis(normal: Vec3): Pair<Vec3, Vec3> {
-    return when {
-        abs(normal.x) > 0.5f -> Vec3(0f, 1f, 0f) to Vec3(0f, 0f, 1f)
-        abs(normal.y) > 0.5f -> Vec3(1f, 0f, 0f) to Vec3(0f, 0f, 1f)
-        else -> Vec3(1f, 0f, 0f) to Vec3(0f, 1f, 0f)
-    }
-}
+private val PLASTIC_DARK_BASE = Color(0xFF090D16)
+private val PLASTIC_STROKE = Color(0xFF050811)
+private val STICKER_HIGHLIGHT_STROKE = Color.White.copy(alpha = 0.20f)
 
-private fun buildFaceCorners(center: Vec3, normal: Vec3, halfSize: Float): List<Vec3> {
-    val (u, v) = faceBasis(normal)
-    val c = center + normal * halfSize
-    val du = u * halfSize
-    val dv = v * halfSize
-    return listOf(
-        c - du - dv,
-        c + du - dv,
-        c + du + dv,
-        c - du + dv
-    )
-}
+private fun faceTangentU(normal: Vec3): Vec3 =
+    if (abs(normal.x) > 0.5f) UNIT_Y else UNIT_X
+
+private fun faceTangentV(normal: Vec3): Vec3 =
+    if (abs(normal.z) > 0.5f) UNIT_Y else UNIT_Z
 
 @Composable
 fun RubiksCube3DView(
@@ -127,7 +125,13 @@ fun RubiksCube3DView(
     val latestAllowViewOrbit by rememberUpdatedState(allowViewOrbit)
 
     var lastHitStickers by remember { mutableStateOf<List<HitSticker>>(emptyList()) }
-    var lastCubeRadiusPx by remember { mutableStateOf(240f) }
+    var lastCubeRadiusPx by remember { mutableFloatStateOf(240f) }
+
+    // Pre-allocated buffers to keep frame rendering GC-free on Android 7-10 devices
+    val drawPath = remember { Path() }
+    val quadPool = remember { ArrayList<RenderQuad>(220) }
+    val activeQuads = remember { ArrayList<RenderQuad>(220) }
+    val stickersBuffer = remember { ArrayList<HitSticker>(54) }
 
     Canvas(
         modifier = modifier
@@ -138,17 +142,21 @@ fun RubiksCube3DView(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downPos = Vec2(down.position.x, down.position.y)
 
-                    // Hit-test visible stickers sorted front-to-back
                     val hit = if (latestAllowSliceDrag && latestActiveTurn == null) {
-                        lastHitStickers
-                            .sortedByDescending { it.depth }
-                            .firstOrNull { sticker ->
+                        var bestHit: HitSticker? = null
+                        var bestDepth = Float.NEGATIVE_INFINITY
+                        for (sticker in lastHitStickers) {
+                            if (sticker.depth > bestDepth &&
                                 isPointInQuad(downPos, sticker.p0, sticker.p1, sticker.p2, sticker.p3)
+                            ) {
+                                bestDepth = sticker.depth
+                                bestHit = sticker
                             }
+                        }
+                        bestHit
                     } else null
 
                     if (hit == null) {
-                        // Touch started OUTSIDE the Rubik's Cube -> rotate 3D camera view
                         if (!latestAllowViewOrbit) return@awaitEachGesture
                         down.consume()
                         while (true) {
@@ -159,16 +167,16 @@ fun RubiksCube3DView(
                             if (delta != Offset.Zero) {
                                 change.consume()
                                 val sensitivity = 0.0075f
-                                val yaw = Quat.fromAxisAngle(Vec3(0f, 1f, 0f), delta.x * sensitivity)
-                                val pitch = Quat.fromAxisAngle(Vec3(1f, 0f, 0f), delta.y * sensitivity)
+                                val yaw = Quat.fromAxisAngle(UNIT_Y, delta.x * sensitivity)
+                                val pitch = Quat.fromAxisAngle(UNIT_X, delta.y * sensitivity)
                                 val updated = (yaw * pitch * latestViewRotation).normalized()
                                 onViewRotationChange(updated)
                             }
                         }
                     } else {
-                        // Touch started ON a sticker -> drag to turn that slice!
                         down.consume()
-                        val (u3D, v3D) = faceBasis(hit.worldNormal)
+                        val u3D = faceTangentU(hit.worldNormal)
+                        val v3D = faceTangentV(hit.worldNormal)
                         val rotSnap = latestViewRotation
                         val camU = rotSnap.rotate(u3D)
                         val camV = rotSnap.rotate(v3D)
@@ -185,7 +193,6 @@ fun RubiksCube3DView(
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
-                                // Commit or cancel slice turn on release
                                 val moveAxis = lockedMoveAxis
                                 if (moveAxis != null) {
                                     val quarterThresholdRad = (22f * PI / 180f).toFloat()
@@ -257,9 +264,16 @@ fun RubiksCube3DView(
         val scale = min(size.width, size.height) * cubeScaleFactor
         lastCubeRadiusPx = scale * 1.9f
 
-        val quads = ArrayList<RenderQuad>(320)
-        val stickersForHit = ArrayList<HitSticker>(54)
-        val path = Path()
+        activeQuads.clear()
+        stickersBuffer.clear()
+        var poolIdx = 0
+
+        fun acquireQuad(): RenderQuad {
+            if (poolIdx >= quadPool.size) {
+                quadPool.add(RenderQuad())
+            }
+            return quadPool[poolIdx++]
+        }
 
         val cubieHalf = 0.472f
         val stickerHalf = 0.395f
@@ -280,13 +294,13 @@ fun RubiksCube3DView(
                 val baseNorm = faceNormInt.toVec3()
                 val worldNorm = if (isInTurningSlice && turn != null) {
                     baseNorm.rotateAroundAxis(turn.axis.vector, turn.angleRad)
-                } else {
-                    baseNorm
-                }
+                } else baseNorm
+
                 val camNorm = viewRotation.rotate(worldNorm)
                 if (camNorm.z <= 0.02f) continue
 
-                val (uBase, vBase) = faceBasis(baseNorm)
+                val uBase = faceTangentU(baseNorm)
+                val vBase = faceTangentV(baseNorm)
                 val uWorld = if (isInTurningSlice && turn != null) {
                     uBase.rotateAroundAxis(turn.axis.vector, turn.angleRad)
                 } else uBase
@@ -297,34 +311,22 @@ fun RubiksCube3DView(
                 val faceCenter = cubieCenter + worldNorm * cubieHalf
                 val du = uWorld * cubieHalf
                 val dv = vWorld * cubieHalf
-                val corners = arrayOf(
-                    faceCenter - du - dv,
-                    faceCenter + du - dv,
-                    faceCenter + du + dv,
-                    faceCenter - du + dv
-                )
-                val p0 = projectPoint(corners[0], viewRotation, centerX, centerY, scale)
-                val p1 = projectPoint(corners[1], viewRotation, centerX, centerY, scale)
-                val p2 = projectPoint(corners[2], viewRotation, centerX, centerY, scale)
-                val p3 = projectPoint(corners[3], viewRotation, centerX, centerY, scale)
-                val avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) * 0.25f
+                val p0 = projectPoint(faceCenter - du - dv, viewRotation, centerX, centerY, scale)
+                val p1 = projectPoint(faceCenter + du - dv, viewRotation, centerX, centerY, scale)
+                val p2 = projectPoint(faceCenter + du + dv, viewRotation, centerX, centerY, scale)
+                val p3 = projectPoint(faceCenter - du + dv, viewRotation, centerX, centerY, scale)
 
-                // Subtle directional shading on plastic body
-                val light = (0.55f + 0.45f * camNorm.z.coerceIn(0f, 1f))
-                val bodyShade = lerp(Color(0xFF090D16), CubeBodyPlastic, light)
-
-                quads.add(
-                    RenderQuad(
-                        p0 = p0.screen,
-                        p1 = p1.screen,
-                        p2 = p2.screen,
-                        p3 = p3.screen,
-                        depth = avgDepth,
-                        fillColor = bodyShade,
-                        strokeColor = Color(0xFF050811),
-                        strokeWidth = 1.6f
-                    )
-                )
+                val light = 0.55f + 0.45f * camNorm.z.coerceIn(0f, 1f)
+                val q = acquireQuad()
+                q.x0 = p0.screen.x; q.y0 = p0.screen.y
+                q.x1 = p1.screen.x; q.y1 = p1.screen.y
+                q.x2 = p2.screen.x; q.y2 = p2.screen.y
+                q.x3 = p3.screen.x; q.y3 = p3.screen.y
+                q.depth = (p0.depth + p1.depth + p2.depth + p3.depth) * 0.25f
+                q.fillColor = lerp(PLASTIC_DARK_BASE, CubeBodyPlastic, light)
+                q.strokeColor = PLASTIC_STROKE
+                q.strokeWidth = 1.6f
+                activeQuads.add(q)
             }
 
             // 2. Colored Stickers
@@ -337,7 +339,8 @@ fun RubiksCube3DView(
                 val camNorm = viewRotation.rotate(worldNorm)
                 if (camNorm.z <= 0.04f) continue
 
-                val (uBase, vBase) = faceBasis(baseNorm)
+                val uBase = faceTangentU(baseNorm)
+                val vBase = faceTangentV(baseNorm)
                 val uWorld = if (isInTurningSlice && turn != null) {
                     uBase.rotateAroundAxis(turn.axis.vector, turn.angleRad)
                 } else uBase
@@ -348,37 +351,25 @@ fun RubiksCube3DView(
                 val stickerCenter = cubieCenter + worldNorm * stickerOffset
                 val du = uWorld * stickerHalf
                 val dv = vWorld * stickerHalf
-                val corners = arrayOf(
-                    stickerCenter - du - dv,
-                    stickerCenter + du - dv,
-                    stickerCenter + du + dv,
-                    stickerCenter - du + dv
-                )
-                val p0 = projectPoint(corners[0], viewRotation, centerX, centerY, scale)
-                val p1 = projectPoint(corners[1], viewRotation, centerX, centerY, scale)
-                val p2 = projectPoint(corners[2], viewRotation, centerX, centerY, scale)
-                val p3 = projectPoint(corners[3], viewRotation, centerX, centerY, scale)
+                val p0 = projectPoint(stickerCenter - du - dv, viewRotation, centerX, centerY, scale)
+                val p1 = projectPoint(stickerCenter + du - dv, viewRotation, centerX, centerY, scale)
+                val p2 = projectPoint(stickerCenter + du + dv, viewRotation, centerX, centerY, scale)
+                val p3 = projectPoint(stickerCenter - du + dv, viewRotation, centerX, centerY, scale)
                 val avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) * 0.25f + 0.015f
 
-                // Directional ambient + specular brightness boost
-                val baseColor = sticker.color.toComposeColor()
-                val lightFactor = (0.76f + 0.24f * camNorm.z.coerceIn(0f, 1f))
-                val shadedColor = lerp(Color.Black, baseColor, lightFactor)
+                val lightFactor = 0.76f + 0.24f * camNorm.z.coerceIn(0f, 1f)
+                val q = acquireQuad()
+                q.x0 = p0.screen.x; q.y0 = p0.screen.y
+                q.x1 = p1.screen.x; q.y1 = p1.screen.y
+                q.x2 = p2.screen.x; q.y2 = p2.screen.y
+                q.x3 = p3.screen.x; q.y3 = p3.screen.y
+                q.depth = avgDepth
+                q.fillColor = lerp(Color.Black, sticker.color.toComposeColor(), lightFactor)
+                q.strokeColor = STICKER_HIGHLIGHT_STROKE
+                q.strokeWidth = 1.2f
+                activeQuads.add(q)
 
-                quads.add(
-                    RenderQuad(
-                        p0 = p0.screen,
-                        p1 = p1.screen,
-                        p2 = p2.screen,
-                        p3 = p3.screen,
-                        depth = avgDepth,
-                        fillColor = shadedColor,
-                        strokeColor = Color.White.copy(alpha = 0.20f),
-                        strokeWidth = 1.2f
-                    )
-                )
-
-                stickersForHit.add(
+                stickersBuffer.add(
                     HitSticker(
                         cubiePos = cubie.pos,
                         worldNormal = worldNorm,
@@ -392,24 +383,22 @@ fun RubiksCube3DView(
             }
         }
 
-        lastHitStickers = stickersForHit
+        lastHitStickers = stickersBuffer.toList()
 
-        quads.sortBy { it.depth }
-        for (q in quads) {
-            path.reset()
-            path.moveTo(q.p0.x, q.p0.y)
-            path.lineTo(q.p1.x, q.p1.y)
-            path.lineTo(q.p2.x, q.p2.y)
-            path.lineTo(q.p3.x, q.p3.y)
-            path.close()
-            drawPath(path = path, color = q.fillColor, style = Fill)
-            if (q.strokeColor != null) {
-                drawPath(
-                    path = path,
-                    color = q.strokeColor,
-                    style = Stroke(width = q.strokeWidth, join = StrokeJoin.Round)
-                )
-            }
+        activeQuads.sortBy { it.depth }
+        for (q in activeQuads) {
+            drawPath.reset()
+            drawPath.moveTo(q.x0, q.y0)
+            drawPath.lineTo(q.x1, q.y1)
+            drawPath.lineTo(q.x2, q.y2)
+            drawPath.lineTo(q.x3, q.y3)
+            drawPath.close()
+            drawPath(path = drawPath, color = q.fillColor, style = Fill)
+            drawPath(
+                path = drawPath,
+                color = q.strokeColor,
+                style = Stroke(width = q.strokeWidth, join = StrokeJoin.Round)
+            )
         }
     }
 }

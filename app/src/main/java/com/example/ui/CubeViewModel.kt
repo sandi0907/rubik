@@ -1,6 +1,5 @@
 package com.example.ui
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.cube.CubeMove
@@ -14,8 +13,6 @@ import com.example.data.SolveRecord
 import com.example.data.TimerSourceMode
 import com.example.data.UiState
 import com.example.ui.components.ActiveSliceTurn
-import com.google.firebase.firestore.FirebaseFirestoreException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -45,8 +42,7 @@ enum class VirtualTimerPhase {
 }
 
 class CubeViewModel(
-    private val repository: CubeRepository,
-    private val currentUserId: String
+    private val repository: CubeRepository
 ) : ViewModel() {
 
     // --- Play Cube State ---
@@ -105,17 +101,11 @@ class CubeViewModel(
     private var timerTickerJob: Job? = null
     private var timerCubeAnimJob: Job? = null
 
-    // --- Cloud Data Streams ---
-    val solvesState: StateFlow<UiState<List<SolveRecord>>> = repository.observeSolves(currentUserId)
+    // --- Local Room Streams ---
+    val solvesState: StateFlow<UiState<List<SolveRecord>>> = repository.observeSolves()
         .map<List<SolveRecord>, UiState<List<SolveRecord>>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing solves", rootError)
-            emit(UiState.Error(rootError.localizedMessage ?: "Gagal memuat catatan waktu"))
+            emit(UiState.Error(error.localizedMessage ?: "Gagal memuat catatan waktu"))
         }
         .stateIn(
             scope = viewModelScope,
@@ -124,16 +114,10 @@ class CubeViewModel(
         )
 
     val lessonProgressState: StateFlow<UiState<Map<String, LessonProgress>>> =
-        repository.observeLessonProgress(currentUserId)
+        repository.observeLessonProgress()
             .map<Map<String, LessonProgress>, UiState<Map<String, LessonProgress>>> { UiState.Success(it) }
             .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing lesson progress", rootError)
-                emit(UiState.Error(rootError.localizedMessage ?: "Gagal memuat progres belajar"))
+                emit(UiState.Error(error.localizedMessage ?: "Gagal memuat progres belajar"))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -172,7 +156,7 @@ class CubeViewModel(
         playAnimJob = viewModelScope.launch {
             animateSliceTurn(
                 move = move,
-                durationMs = 115L,
+                durationMs = 110L,
                 setTurn = { _playActiveTurn.value = it }
             )
             _playCubeState.value = _playCubeState.value.applyMove(move)
@@ -188,7 +172,7 @@ class CubeViewModel(
         val inv = last.inverse()
         playAnimJob?.cancel()
         playAnimJob = viewModelScope.launch {
-            animateSliceTurn(inv, 110L) { _playActiveTurn.value = it }
+            animateSliceTurn(inv, 100L) { _playActiveTurn.value = it }
             _playCubeState.value = _playCubeState.value.applyMove(inv)
             _playMoveHistory.value = history.dropLast(1)
             _playRedoStack.value = _playRedoStack.value + last
@@ -201,7 +185,7 @@ class CubeViewModel(
         val next = redo.last()
         playAnimJob?.cancel()
         playAnimJob = viewModelScope.launch {
-            animateSliceTurn(next, 110L) { _playActiveTurn.value = it }
+            animateSliceTurn(next, 100L) { _playActiveTurn.value = it }
             _playCubeState.value = _playCubeState.value.applyMove(next)
             _playMoveHistory.value = _playMoveHistory.value + next
             _playRedoStack.value = redo.dropLast(1)
@@ -227,7 +211,7 @@ class CubeViewModel(
             _playCubeState.value = RubiksCubeState.solved()
             try {
                 for (move in scrambleMoves) {
-                    animateSliceTurn(move, 42L) { _playActiveTurn.value = it }
+                    animateSliceTurn(move, 40L) { _playActiveTurn.value = it }
                     _playCubeState.value = _playCubeState.value.applyMove(move)
                 }
             } finally {
@@ -293,7 +277,6 @@ class CubeViewModel(
     fun executeTimerCubeMove(move: CubeMove) {
         if (_virtualTimerPhase.value == VirtualTimerPhase.SOLVED) return
 
-        // Start timer automatically on first move of a scrambled cube!
         if (_virtualTimerPhase.value == VirtualTimerPhase.SCRAMBLED_WAITING) {
             _virtualTimerPhase.value = VirtualTimerPhase.RUNNING
             startTicker()
@@ -301,7 +284,7 @@ class CubeViewModel(
 
         timerCubeAnimJob?.cancel()
         timerCubeAnimJob = viewModelScope.launch {
-            animateSliceTurn(move, 75L) { _timerActiveTurn.value = it }
+            animateSliceTurn(move, 70L) { _timerActiveTurn.value = it }
             val updated = _timerCubeState.value.applyMove(move)
             _timerCubeState.value = updated
             _timerMoveCount.value = _timerMoveCount.value + 1L
@@ -319,7 +302,6 @@ class CubeViewModel(
         }
     }
 
-    // Physical Stackmat-style timer controls
     fun onPhysicalTouchDown() {
         when (_physicalTimerPhase.value) {
             PhysicalTimerPhase.IDLE, PhysicalTimerPhase.FINISHED -> {
@@ -353,7 +335,7 @@ class CubeViewModel(
         timerTickerJob = viewModelScope.launch {
             while (true) {
                 _timerElapsedMillis.value = (System.nanoTime() - timerStartNano) / 1_000_000L
-                delay(16L)
+                delay(20L)
             }
         }
     }
@@ -371,55 +353,37 @@ class CubeViewModel(
     private fun saveSolveRecord(timeMillis: Long, mode: TimerSourceMode, moveCount: Long) {
         val scrambleStr = _timerScramble.value.joinToString(" ") { it.notation }
         viewModelScope.launch {
-            val res = repository.addSolve(
-                userId = currentUserId,
+            repository.addSolve(
                 timeMillis = timeMillis,
                 penalty = SolvePenalty.NONE,
                 mode = mode,
                 scramble = scrambleStr,
                 moveCount = moveCount
             )
-            if (res.isFailure) {
-                _toastEvents.tryEmit("Gagal menyimpan catatan waktu ke cloud.")
-            } else {
-                _toastEvents.tryEmit("Waktu tersimpan!")
-            }
+            _toastEvents.tryEmit("Waktu tersimpan!")
         }
     }
 
     fun toggleSolvePenalty(solve: SolveRecord, target: SolvePenalty) {
         val next = if (solve.penaltyEnum() == target) SolvePenalty.NONE else target
         viewModelScope.launch {
-            val res = repository.updateSolvePenalty(currentUserId, solve.id, next)
-            if (res.isFailure) {
-                _toastEvents.tryEmit("Gagal memperbarui penalti.")
-            }
+            repository.updateSolvePenalty(solve.id, next)
         }
     }
 
     fun deleteSolve(solve: SolveRecord) {
         viewModelScope.launch {
-            val res = repository.deleteSolve(currentUserId, solve.id)
-            if (res.isFailure) {
-                _toastEvents.tryEmit("Gagal menghapus catatan waktu.")
-            }
+            repository.deleteSolve(solve.id)
         }
     }
 
     fun toggleLessonCompleted(lessonId: String, method: SolvingMethod, currentlyCompleted: Boolean) {
-        val existingMap = (lessonProgressState.value as? UiState.Success)?.data ?: emptyMap()
-        val alreadyExists = existingMap.containsKey(lessonId)
         viewModelScope.launch {
-            val res = repository.setLessonCompleted(
-                userId = currentUserId,
+            repository.setLessonCompleted(
                 lessonId = lessonId,
                 method = method,
-                completed = !currentlyCompleted,
-                alreadyExists = alreadyExists
+                completed = !currentlyCompleted
             )
-            if (res.isFailure) {
-                _toastEvents.tryEmit("Gagal menyimpan progres belajar.")
-            }
         }
     }
 
@@ -433,7 +397,6 @@ class CubeViewModel(
         try {
             for (i in 1 until steps) {
                 val t = i.toFloat() / steps.toFloat()
-                // Smooth ease-out cubic
                 val eased = 1f - (1f - t) * (1f - t) * (1f - t)
                 setTurn(ActiveSliceTurn(move.axis, move.layer, targetAngle * eased))
                 delay(16L)
@@ -448,9 +411,5 @@ class CubeViewModel(
         timerTickerJob?.cancel()
         playAnimJob?.cancel()
         timerCubeAnimJob?.cancel()
-    }
-
-    private companion object {
-        const val TAG = "CubeViewModel"
     }
 }
