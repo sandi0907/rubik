@@ -1,0 +1,6 @@
+{
+  "name": "Kubik 3x3",
+  "description": "Aplikasi Rubik 3x3 interaktif dengan kontrol geser 3D, pengacak otomatis, panduan belajar metode penyelesaian, dan mode timer speedcubing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

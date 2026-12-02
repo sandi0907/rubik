@@ -1,0 +1,101 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSolveRecord(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.timeMillis is int &&
+             data.timeMillis > 0 &&
+             data.timeMillis <= 86400000 &&
+             data.penalty is string &&
+             data.penalty in ['NONE', 'PLUS_TWO', 'DNF'] &&
+             data.mode is string &&
+             data.mode in ['VIRTUAL_3D', 'PHYSICAL_TIMER'] &&
+             data.scramble is string &&
+             data.scramble.size() <= 200 &&
+             data.moveCount is int &&
+             data.moveCount >= 0 &&
+             data.moveCount <= 10000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidLessonProgress(data, lessonId) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.lessonId is string &&
+             data.lessonId == lessonId &&
+             data.lessonId.size() >= 1 &&
+             data.lessonId.size() <= 100 &&
+             data.methodId is string &&
+             data.methodId in ['NOTATION', 'LBL', 'CFOP', 'ROUX', 'ZZ'] &&
+             data.completed is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/solves/{solveId} {
+      allow get: if isOwner(userId) && isValidId(solveId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(solveId) &&
+                       incoming().keys().hasAll(['userId', 'timeMillis', 'penalty', 'mode', 'scramble', 'moveCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'timeMillis', 'penalty', 'mode', 'scramble', 'moveCount', 'createdAt', 'updatedAt']) &&
+                       isValidSolveRecord(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(solveId) &&
+                       isValidSolveRecord(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['penalty', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(solveId);
+    }
+
+    match /users/{userId}/lessonProgress/{lessonId} {
+      allow get: if isOwner(userId) && isValidId(lessonId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(lessonId) &&
+                       incoming().keys().hasAll(['userId', 'lessonId', 'methodId', 'completed', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'lessonId', 'methodId', 'completed', 'createdAt', 'updatedAt']) &&
+                       isValidLessonProgress(incoming(), lessonId);
+      allow update: if isOwner(userId) &&
+                       isValidId(lessonId) &&
+                       isValidLessonProgress(incoming(), lessonId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().lessonId == existing().lessonId &&
+                       incoming().methodId == existing().methodId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(lessonId);
+    }
+  }
+}

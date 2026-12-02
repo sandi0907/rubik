@@ -1,0 +1,93 @@
+{
+  "entities": {
+    "SolveRecord": {
+      "title": "SolveRecord",
+      "description": "A recorded 3x3 Rubik's cube solve time with scramble, move count, and optional penalty.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated user UID."
+        },
+        "timeMillis": {
+          "type": "integer",
+          "description": "Raw solve duration in milliseconds."
+        },
+        "penalty": {
+          "type": "string",
+          "enum": ["NONE", "PLUS_TWO", "DNF"],
+          "description": "WCA penalty state."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["VIRTUAL_3D", "PHYSICAL_TIMER"],
+          "description": "Timer source mode."
+        },
+        "scramble": {
+          "type": "string",
+          "description": "WCA scramble notation string."
+        },
+        "moveCount": {
+          "type": "integer",
+          "description": "Total cube turns recorded for virtual solves."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "timeMillis", "penalty", "mode", "scramble", "moveCount", "createdAt", "updatedAt"]
+    },
+    "LessonProgress": {
+      "title": "LessonProgress",
+      "description": "Tracks user completion of Rubik's cube solving method lessons.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated user UID."
+        },
+        "lessonId": {
+          "type": "string",
+          "description": "Identifier of the lesson stage."
+        },
+        "methodId": {
+          "type": "string",
+          "enum": ["NOTATION", "LBL", "CFOP", "ROUX", "ZZ"],
+          "description": "Solving method category."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the lesson has been mastered."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "lessonId", "methodId", "completed", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/solves/{solveId}": {
+      "schema": { "$ref": "#/entities/SolveRecord" },
+      "description": "User-scoped 3x3 solve records."
+    },
+    "/users/{userId}/lessonProgress/{lessonId}": {
+      "schema": { "$ref": "#/entities/LessonProgress" },
+      "description": "User-scoped lesson mastery progress."
+    }
+  }
+}
